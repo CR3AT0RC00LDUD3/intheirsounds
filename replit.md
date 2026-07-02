@@ -1,36 +1,57 @@
-# [Project name]
+# OST Website
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A full-stack cinematic music library for a novel's original soundtrack. Features a dark glassmorphism UI, full track library with search/filter/sort, a floating audio player with shuffle/repeat, and a password-protected admin dashboard.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
+- `pnpm --filter @workspace/api-server run dev` — run the API server (port 8080)
+- `pnpm --filter @workspace/ost-website run dev` — run the frontend (port 23408)
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
 - Required env: `DATABASE_URL` — Postgres connection string
+- Required env: `SESSION_SECRET` — express-session secret
+- Required env: `ADMIN_PASSWORD` — defaults to `creatrix.` if not set
 
 ## Stack
 
 - pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
+- Frontend: React + Vite, Wouter routing, Framer Motion, Tailwind CSS v4
+- API: Express 5 + express-session
 - DB: PostgreSQL + Drizzle ORM
+- Auth: Session-based admin auth (bcrypt password check)
 - Validation: Zod (`zod/v4`), `drizzle-zod`
 - API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- Build: esbuild (CJS bundle for API), Vite (frontend)
+- Object storage: GCS via Replit object storage SDK
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `lib/api-spec/openapi.yaml` — OpenAPI source of truth for all endpoints
+- `lib/db/src/schema/` — Drizzle ORM table schemas (`tracks.ts`, `siteSettings.ts`)
+- `artifacts/api-server/src/routes/` — Express route handlers
+- `artifacts/api-server/src/middlewares/auth.ts` — `requireAdmin` middleware
+- `artifacts/api-server/src/types/session.d.ts` — session type augmentation
+- `artifacts/ost-website/src/lib/audio-context.tsx` — global audio player state
+- `artifacts/ost-website/src/lib/theme-provider.tsx` — dark/light theme context
+- `artifacts/ost-website/src/pages/` — home, track-detail, admin/login, admin/dashboard
+- `artifacts/ost-website/src/components/` — audio-player, track-card, animated-background
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- Contract-first API: all endpoints defined in OpenAPI, Orval generates React Query hooks + Zod schemas. Server uses generated Zod for validation.
+- Session-based admin auth (not JWT): simpler for single-admin use case; `express-session` with `SESSION_SECRET` env var.
+- File uploads: frontend requests a presigned GCS upload URL from `/api/storage/upload-url`, then PUTs directly to GCS. The returned `objectPath` is stored in the DB and served back via `/api/storage/:path*`.
+- `types/session.d.ts` is included via tsconfig `include` — **do not** import it as a side-effect module in source files (esbuild can't bundle `.d.ts` files).
+- Drag-and-drop reorder uses HTML5 DnD API (no extra packages); calls `/api/tracks/reorder`.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+- **Library homepage**: hero with site title/stats, Featured section, Recently Added section, full searchable/filterable/sortable track grid with genre pills.
+- **Track detail page**: large cover art, metadata, genres, description, play button.
+- **Floating audio player**: seek bar, shuffle, prev/next, play/pause, repeat cycle, volume, Picture-in-Picture mini player.
+- **Admin dashboard** (password: `creatrix.`): full CRUD for tracks, drag-and-drop reorder, file upload (cover art + audio), site settings management.
 
 ## User preferences
 
@@ -38,7 +59,10 @@ _Populate as you build — explicit user instructions worth remembering across s
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- Do NOT `import "../types/session"` in runtime `.ts` files — esbuild can't bundle `.d.ts`. It's picked up automatically via tsconfig `include`.
+- Always run `pnpm run typecheck:libs` after changes to `lib/*` packages before checking leaf packages.
+- Google Fonts `@import url(...)` must be the **absolute first line** in `index.css` (before any `@import "tailwindcss"`).
+- The admin password defaults to `creatrix.` — set `ADMIN_PASSWORD` env var in production.
 
 ## Pointers
 

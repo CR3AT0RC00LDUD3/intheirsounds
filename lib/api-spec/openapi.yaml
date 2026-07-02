@@ -3,13 +3,22 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: OST Website API specification
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: Tracks
+    description: Soundtrack track operations
+  - name: SiteSettings
+    description: Site settings operations
+  - name: Admin
+    description: Admin authentication operations
+  - name: Storage
+    description: Object storage upload and serving endpoints
+
 paths:
   /healthz:
     get:
@@ -24,6 +33,438 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  # ---- Admin Auth ----
+  /admin/login:
+    post:
+      operationId: adminLogin
+      tags: [Admin]
+      summary: Admin login
+      description: Authenticate with admin password and receive a session token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminLoginInput"
+      responses:
+        "200":
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminAuthResult"
+        "401":
+          description: Invalid password
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /admin/logout:
+    post:
+      operationId: adminLogout
+      tags: [Admin]
+      summary: Admin logout
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+
+  /admin/me:
+    get:
+      operationId: adminMe
+      tags: [Admin]
+      summary: Check admin session
+      responses:
+        "200":
+          description: Session valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSession"
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  # ---- Tracks ----
+  /tracks:
+    get:
+      operationId: listTracks
+      tags: [Tracks]
+      summary: List all tracks
+      description: Returns all tracks ordered by sortOrder
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Search by title or description
+        - name: genre
+          in: query
+          schema:
+            type: string
+          description: Filter by genre tag
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [releaseDate, title, duration, sortOrder]
+          description: Sort field
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+          description: Sort direction
+      responses:
+        "200":
+          description: List of tracks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Track"
+
+    post:
+      operationId: createTrack
+      tags: [Tracks]
+      summary: Create a new track (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TrackInput"
+      responses:
+        "201":
+          description: Track created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Track"
+        "400":
+          description: Invalid input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /tracks/featured:
+    get:
+      operationId: listFeaturedTracks
+      tags: [Tracks]
+      summary: List featured tracks
+      responses:
+        "200":
+          description: Featured tracks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Track"
+
+  /tracks/recent:
+    get:
+      operationId: listRecentTracks
+      tags: [Tracks]
+      summary: List recently added tracks
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 5
+      responses:
+        "200":
+          description: Recently added tracks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Track"
+
+  /tracks/genres:
+    get:
+      operationId: listGenres
+      tags: [Tracks]
+      summary: List all unique genre tags
+      responses:
+        "200":
+          description: List of genres
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenreList"
+
+  /tracks/stats:
+    get:
+      operationId: getLibraryStats
+      tags: [Tracks]
+      summary: Get library statistics
+      responses:
+        "200":
+          description: Library stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryStats"
+
+  /tracks/{id}:
+    get:
+      operationId: getTrack
+      tags: [Tracks]
+      summary: Get a single track by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Track found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Track"
+        "404":
+          description: Track not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+    patch:
+      operationId: updateTrack
+      tags: [Tracks]
+      summary: Update a track (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TrackUpdate"
+      responses:
+        "200":
+          description: Track updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Track"
+        "400":
+          description: Invalid input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Track not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+    delete:
+      operationId: deleteTrack
+      tags: [Tracks]
+      summary: Delete a track (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Track deleted
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Track not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /tracks/reorder:
+    post:
+      operationId: reorderTracks
+      tags: [Tracks]
+      summary: Reorder tracks (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TrackReorderInput"
+      responses:
+        "200":
+          description: Tracks reordered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  # ---- Site Settings ----
+  /settings:
+    get:
+      operationId: getSiteSettings
+      tags: [SiteSettings]
+      summary: Get site settings
+      responses:
+        "200":
+          description: Site settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteSettings"
+
+    patch:
+      operationId: updateSiteSettings
+      tags: [SiteSettings]
+      summary: Update site settings (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteSettingsUpdate"
+      responses:
+        "200":
+          description: Settings updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteSettings"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  # ---- Object Storage ----
+  /storage/uploads/request-url:
+    post:
+      tags: [Storage]
+      operationId: requestUploadUrl
+      summary: Request a presigned URL for file upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadUrlRequest'
+      responses:
+        '200':
+          description: Presigned upload URL generated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadUrlResponse'
+        '400':
+          description: Missing or invalid required fields.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          description: Failed to generate upload URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /storage/public-objects/{filePath}:
+    get:
+      tags: [Storage]
+      operationId: getPublicObject
+      summary: Serve a public asset
+      parameters:
+        - name: filePath
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Object content streamed.
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: File not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /storage/objects/{objectPath}:
+    get:
+      tags: [Storage]
+      operationId: getStorageObject
+      summary: Serve an object entity
+      parameters:
+        - name: objectPath
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Object content streamed.
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Object not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +475,224 @@ components:
       required:
         - status
 
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    SuccessEnvelope:
+      type: object
+      required: [success]
+      properties:
+        success:
+          type: boolean
+        message:
+          type: ["string", "null"]
+
+    # ---- Admin ----
+    AdminLoginInput:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+          minLength: 1
+
+    AdminAuthResult:
+      type: object
+      required: [success]
+      properties:
+        success:
+          type: boolean
+
+    AdminSession:
+      type: object
+      required: [authenticated]
+      properties:
+        authenticated:
+          type: boolean
+
+    # ---- Track ----
+    Track:
+      type: object
+      required: [id, title, sortOrder, isFeatured, createdAt, updatedAt]
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        subtitle:
+          type: ["string", "null"]
+        description:
+          type: ["string", "null"]
+        releaseDate:
+          type: ["string", "null"]
+        duration:
+          type: ["integer", "null"]
+          description: Duration in seconds
+        genres:
+          type: array
+          items:
+            type: string
+        coverArtPath:
+          type: ["string", "null"]
+          description: Object storage path for cover art
+        audioPath:
+          type: ["string", "null"]
+          description: Object storage path for audio file
+        sortOrder:
+          type: integer
+        isFeatured:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    TrackInput:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+        subtitle:
+          type: string
+        description:
+          type: string
+        releaseDate:
+          type: string
+        duration:
+          type: integer
+          description: Duration in seconds
+        genres:
+          type: array
+          items:
+            type: string
+        coverArtPath:
+          type: string
+        audioPath:
+          type: string
+        sortOrder:
+          type: integer
+        isFeatured:
+          type: boolean
+
+    TrackUpdate:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+        subtitle:
+          type: ["string", "null"]
+        description:
+          type: ["string", "null"]
+        releaseDate:
+          type: ["string", "null"]
+        duration:
+          type: ["integer", "null"]
+        genres:
+          type: array
+          items:
+            type: string
+        coverArtPath:
+          type: ["string", "null"]
+        audioPath:
+          type: ["string", "null"]
+        sortOrder:
+          type: integer
+        isFeatured:
+          type: boolean
+
+    TrackReorderInput:
+      type: object
+      required: [orderedIds]
+      properties:
+        orderedIds:
+          type: array
+          items:
+            type: integer
+          description: Array of track IDs in new order
+
+    GenreList:
+      type: object
+      required: [genres]
+      properties:
+        genres:
+          type: array
+          items:
+            type: string
+
+    LibraryStats:
+      type: object
+      required: [totalTracks, featuredCount, genreCount, totalDuration]
+      properties:
+        totalTracks:
+          type: integer
+        featuredCount:
+          type: integer
+        genreCount:
+          type: integer
+        totalDuration:
+          type: integer
+          description: Total duration in seconds
+
+    # ---- Site Settings ----
+    SiteSettings:
+      type: object
+      required: [id, siteTitle, siteDescription, animatedBackground, darkModeDefault]
+      properties:
+        id:
+          type: integer
+        siteTitle:
+          type: string
+        siteDescription:
+          type: string
+        animatedBackground:
+          type: boolean
+        darkModeDefault:
+          type: boolean
+
+    SiteSettingsUpdate:
+      type: object
+      properties:
+        siteTitle:
+          type: string
+        siteDescription:
+          type: string
+        animatedBackground:
+          type: boolean
+        darkModeDefault:
+          type: boolean
+
+    # ---- Storage ----
+    UploadUrlRequest:
+      type: object
+      required: [name, size, contentType]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        size:
+          type: integer
+          minimum: 1
+        contentType:
+          type: string
+          minLength: 1
+
+    UploadUrlResponse:
+      type: object
+      required: [uploadURL, objectPath]
+      properties:
+        uploadURL:
+          type: string
+          format: uri
+        objectPath:
+          type: string
+        metadata:
+          $ref: '#/components/schemas/UploadUrlRequest'
