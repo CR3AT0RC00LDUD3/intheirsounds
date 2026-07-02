@@ -1,134 +1,166 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Play, Pause, SkipBack, SkipForward, Volume2, VolumeX,
-  Shuffle, Repeat, Repeat1, Music, Minimize2, PictureInPicture,
+  Shuffle, Repeat, Repeat1, Music, ChevronDown, ChevronUp,
+  X,
 } from "lucide-react";
 import { useAudio } from "@/lib/audio-context";
 import { useListTracks } from "@workspace/api-client-react";
 import { formatDuration, getCoverUrl } from "@/lib/utils";
 import { Slider } from "@/components/ui/slider";
+import { useEffect } from "react";
 
 function RepeatIcon({ mode }: { mode: "none" | "one" | "all" }) {
   if (mode === "one") return <Repeat1 className="w-4 h-4" />;
   return <Repeat className="w-4 h-4" />;
 }
 
+/* ─── Now Playing Notification Card ────────────────────────────────── */
+function NowPlayingNotification({
+  onExpand,
+  onDismiss,
+}: {
+  onExpand: () => void;
+  onDismiss: () => void;
+}) {
+  const { currentTrack, isPlaying, togglePlayPause, playNext } = useAudio();
+  const coverUrl = getCoverUrl(currentTrack?.coverArtPath);
+
+  if (!currentTrack) return null;
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 20, scale: 0.95 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 20, scale: 0.92 }}
+      transition={{ type: "spring", damping: 24, stiffness: 300 }}
+      className="fixed bottom-5 right-5 z-50 w-72 rounded-2xl overflow-hidden shadow-2xl"
+      style={{
+        background: "rgba(12, 12, 22, 0.88)",
+        backdropFilter: "blur(28px)",
+        WebkitBackdropFilter: "blur(28px)",
+        border: "1px solid rgba(255,255,255,0.1)",
+        boxShadow: "0 8px 40px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,45,120,0.12)",
+      }}
+      data-testid="now-playing-notification"
+    >
+      {/* Pink accent top line */}
+      <div className="h-0.5 w-full bg-gradient-to-r from-transparent via-primary to-transparent opacity-70" />
+
+      <div className="p-3">
+        <div className="flex items-center gap-3">
+          {/* Cover art */}
+          <div className="relative w-11 h-11 rounded-xl overflow-hidden flex-shrink-0 bg-secondary">
+            {coverUrl ? (
+              <img src={coverUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center">
+                <Music className="w-5 h-5 text-muted-foreground/60" />
+              </div>
+            )}
+            {/* Playing indicator dots */}
+            {isPlaying && (
+              <div className="absolute inset-0 bg-black/30 flex items-center justify-center gap-0.5">
+                {[0, 1, 2].map((i) => (
+                  <motion.div
+                    key={i}
+                    className="w-0.5 rounded-full bg-primary"
+                    animate={{ height: ["3px", "10px", "5px", "12px", "3px"] }}
+                    transition={{ duration: 0.7, repeat: Infinity, delay: i * 0.18 }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Track info */}
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-medium text-muted-foreground/70 uppercase tracking-wider mb-0.5">
+              Now Playing
+            </p>
+            <p className="text-sm font-semibold truncate text-foreground leading-tight">
+              {currentTrack.title}
+            </p>
+            {currentTrack.subtitle && (
+              <p className="text-xs text-muted-foreground/70 truncate mt-0.5">
+                {currentTrack.subtitle}
+              </p>
+            )}
+          </div>
+
+          {/* Dismiss */}
+          <button
+            onClick={onDismiss}
+            className="flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-muted-foreground/50 hover:text-foreground hover:bg-white/10 transition-colors"
+            data-testid="btn-notification-dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Controls */}
+        <div className="flex items-center justify-between mt-3 px-1">
+          <button
+            onClick={playNext}
+            className="text-muted-foreground/60 hover:text-foreground transition-colors rotate-180"
+            data-testid="notification-btn-prev"
+          >
+            <SkipForward className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={togglePlayPause}
+            className="w-9 h-9 rounded-full bg-primary flex items-center justify-center shadow-lg hover:scale-105 transition-transform"
+            data-testid="notification-btn-play"
+          >
+            {isPlaying
+              ? <Pause className="w-4 h-4 text-white" />
+              : <Play className="w-4 h-4 text-white ml-0.5" />}
+          </button>
+
+          <button
+            onClick={playNext}
+            className="text-muted-foreground/60 hover:text-foreground transition-colors"
+            data-testid="notification-btn-next"
+          >
+            <SkipForward className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Expand back */}
+        <button
+          onClick={onExpand}
+          className="w-full mt-2 py-1.5 rounded-xl text-xs text-muted-foreground/50 hover:text-muted-foreground hover:bg-white/5 flex items-center justify-center gap-1 transition-colors"
+          data-testid="btn-notification-expand"
+        >
+          <ChevronUp className="w-3 h-3" />
+          Show full player
+        </button>
+      </div>
+    </motion.div>
+  );
+}
+
+/* ─── Main Audio Player Bar ─────────────────────────────────────────── */
 export default function AudioPlayer() {
   const {
     currentTrack, isPlaying, progress, duration,
     volume, isMuted, isShuffle, repeatMode,
     togglePlayPause, seek, setVolume, toggleMute,
     toggleShuffle, cycleRepeat, playNext, playPrev,
+    setQueue,
   } = useAudio();
 
   const { data: tracks } = useListTracks();
   const [minimized, setMinimized] = useState(false);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const pipActive = useRef(false);
-  const animFrameRef = useRef<number>(0);
 
-  /* Set full queue when tracks load */
-  const { setQueue } = useAudio();
+  /* Sync full track list into player queue */
   useEffect(() => {
     if (tracks && tracks.length > 0) {
       setQueue(tracks);
     }
   }, [tracks, setQueue]);
-
-  /* Picture-in-Picture floating mini player */
-  const drawPip = () => {
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx || !currentTrack) return;
-
-    canvas.width = 360;
-    canvas.height = 90;
-
-    /* background */
-    ctx.fillStyle = "#0a0a14";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    /* pink accent bar */
-    ctx.fillStyle = "#ff2d78";
-    const pct = duration > 0 ? progress / duration : 0;
-    ctx.fillRect(0, canvas.height - 3, canvas.width * pct, 3);
-    ctx.fillStyle = "#1a1a2a";
-    ctx.fillRect(canvas.width * pct, canvas.height - 3, canvas.width * (1 - pct), 3);
-
-    /* cover art placeholder */
-    ctx.fillStyle = "#1e1e30";
-    ctx.beginPath();
-    ctx.roundRect(10, 10, 70, 70, 6);
-    ctx.fill();
-    ctx.fillStyle = "#ff2d78";
-    ctx.font = "28px serif";
-    ctx.textAlign = "center";
-    ctx.fillText("♫", 45, 53);
-
-    /* title */
-    ctx.fillStyle = "#f5f5f5";
-    ctx.font = "bold 14px Manrope, sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(currentTrack.title.slice(0, 28), 90, 30);
-
-    /* subtitle */
-    ctx.fillStyle = "#888899";
-    ctx.font = "11px Manrope, sans-serif";
-    ctx.fillText(currentTrack.subtitle ?? "", 90, 48);
-
-    /* time */
-    ctx.fillStyle = "#888899";
-    ctx.font = "10px monospace";
-    const cur = formatDuration(progress);
-    const tot = formatDuration(duration);
-    ctx.fillText(`${cur} / ${tot}`, 90, 65);
-
-    /* play state dot */
-    ctx.beginPath();
-    ctx.arc(canvas.width - 20, 30, 5, 0, Math.PI * 2);
-    ctx.fillStyle = isPlaying ? "#ff2d78" : "#555";
-    ctx.fill();
-  };
-
-  const animatePip = () => {
-    drawPip();
-    if (videoRef.current && canvasRef.current) {
-      // capture stream
-    }
-    animFrameRef.current = requestAnimationFrame(animatePip);
-  };
-
-  async function startPip() {
-    const canvas = canvasRef.current;
-    const video = videoRef.current;
-    if (!canvas || !video) return;
-
-    const stream = canvas.captureStream(10);
-    video.srcObject = stream;
-    video.muted = true;
-    await video.play();
-
-    try {
-      await (video as HTMLVideoElement & { requestPictureInPicture: () => Promise<void> }).requestPictureInPicture();
-      pipActive.current = true;
-      animatePip();
-    } catch {
-      /* PiP not supported or blocked */
-    }
-  }
-
-  async function stopPip() {
-    cancelAnimationFrame(animFrameRef.current);
-    if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture().catch(() => {});
-    }
-    pipActive.current = false;
-  }
-
-  /* cleanup on unmount */
-  useEffect(() => () => { cancelAnimationFrame(animFrameRef.current); }, []);
 
   const coverUrl = getCoverUrl(currentTrack?.coverArtPath);
   const pct = duration > 0 ? (progress / duration) * 100 : 0;
@@ -136,164 +168,173 @@ export default function AudioPlayer() {
   if (!currentTrack) return null;
 
   return (
-    <AnimatePresence>
-      <motion.div
-        key="audio-player"
-        initial={{ y: 80, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        exit={{ y: 80, opacity: 0 }}
-        transition={{ type: "spring", damping: 28, stiffness: 300 }}
-        className="fixed bottom-0 left-0 right-0 z-50 glass-dark border-t border-white/10"
-        data-testid="audio-player"
-        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-      >
-        {/* Hidden canvas + video for PiP */}
-        <canvas ref={canvasRef} className="hidden" />
-        <video ref={videoRef} className="hidden" playsInline />
-
-        {minimized ? (
-          /* Mini bar */
-          <div className="flex items-center gap-3 px-4 py-2">
-            <div className="w-8 h-8 rounded overflow-hidden bg-secondary flex-shrink-0">
-              {coverUrl
-                ? <img src={coverUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
-                : <Music className="w-4 h-4 m-2 text-muted-foreground" />}
+    <AnimatePresence mode="wait">
+      {minimized ? (
+        <NowPlayingNotification
+          key="notification"
+          onExpand={() => setMinimized(false)}
+          onDismiss={() => setMinimized(false)}
+        />
+      ) : (
+        <motion.div
+          key="player-bar"
+          initial={{ y: 80, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          exit={{ y: 80, opacity: 0 }}
+          transition={{ type: "spring", damping: 28, stiffness: 300 }}
+          className="fixed bottom-0 left-0 right-0 z-50"
+          data-testid="audio-player"
+          style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+        >
+          {/* Glass bar */}
+          <div
+            style={{
+              background: "rgba(8, 8, 16, 0.85)",
+              backdropFilter: "blur(24px)",
+              WebkitBackdropFilter: "blur(24px)",
+              borderTop: "1px solid rgba(255,255,255,0.07)",
+              boxShadow: "0 -8px 40px rgba(0,0,0,0.5)",
+            }}
+          >
+            {/* Seek bar — sits flush at top of player */}
+            <div
+              className="relative h-1 cursor-pointer group"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                seek((e.clientX - rect.left) / rect.width * duration);
+              }}
+            >
+              {/* Track */}
+              <div className="absolute inset-0 bg-white/8" />
+              {/* Fill */}
+              <div
+                className="absolute inset-y-0 left-0 bg-primary transition-none"
+                style={{ width: `${pct}%` }}
+              />
+              {/* Thumb — visible on hover */}
+              <div
+                className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-primary shadow-md opacity-0 group-hover:opacity-100 transition-opacity -ml-1.5"
+                style={{ left: `${pct}%` }}
+              />
             </div>
-            <span className="text-sm font-medium truncate flex-1">{currentTrack.title}</span>
-            <button onClick={togglePlayPause} className="text-foreground hover:text-primary transition-colors">
-              {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
-            </button>
-            <button onClick={() => setMinimized(false)} className="text-muted-foreground hover:text-foreground">
-              <Minimize2 className="w-4 h-4 rotate-180" />
-            </button>
+
+            <div className="px-4 py-3">
+              <div className="flex items-center gap-3 md:gap-5">
+
+                {/* Track info */}
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-secondary flex-shrink-0">
+                    {coverUrl
+                      ? <img src={coverUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
+                      : <div className="w-full h-full flex items-center justify-center"><Music className="w-4 h-4 text-muted-foreground" /></div>}
+                    {/* Live equalizer bars */}
+                    {isPlaying && (
+                      <div className="absolute inset-0 bg-black/40 flex items-end justify-center pb-1 gap-0.5">
+                        {[0, 1, 2].map(i => (
+                          <motion.div
+                            key={i}
+                            className="w-0.5 rounded-sm bg-primary"
+                            animate={{ height: ["2px", "8px", "4px", "10px", "2px"] }}
+                            transition={{ duration: 0.65, repeat: Infinity, delay: i * 0.15 }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold truncate leading-tight" data-testid="player-track-title">
+                      {currentTrack.title}
+                    </p>
+                    {currentTrack.subtitle && (
+                      <p className="text-xs text-muted-foreground truncate mt-0.5">{currentTrack.subtitle}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Center controls */}
+                <div className="flex items-center gap-3 flex-shrink-0">
+                  <button
+                    onClick={toggleShuffle}
+                    title="Shuffle"
+                    className={`transition-colors ${isShuffle ? "text-primary" : "text-muted-foreground/60 hover:text-foreground"}`}
+                    data-testid="btn-shuffle"
+                  >
+                    <Shuffle className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    onClick={playPrev}
+                    className="text-foreground/80 hover:text-foreground transition-colors"
+                    data-testid="btn-prev"
+                  >
+                    <SkipBack className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    onClick={togglePlayPause}
+                    className="w-10 h-10 rounded-full bg-primary flex items-center justify-center shadow-lg hover:scale-110 transition-transform text-white"
+                    data-testid="btn-play-pause"
+                  >
+                    {isPlaying
+                      ? <Pause className="w-5 h-5" />
+                      : <Play className="w-5 h-5 ml-0.5" />}
+                  </button>
+
+                  <button
+                    onClick={playNext}
+                    className="text-foreground/80 hover:text-foreground transition-colors"
+                    data-testid="btn-next"
+                  >
+                    <SkipForward className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    onClick={cycleRepeat}
+                    title={`Repeat: ${repeatMode}`}
+                    className={`transition-colors ${repeatMode !== "none" ? "text-primary" : "text-muted-foreground/60 hover:text-foreground"}`}
+                    data-testid="btn-repeat"
+                  >
+                    <RepeatIcon mode={repeatMode} />
+                  </button>
+                </div>
+
+                {/* Right — time + volume + minimize */}
+                <div className="flex items-center gap-3 flex-1 justify-end">
+                  <span className="text-xs text-muted-foreground/60 tabular-nums hidden sm:block">
+                    {formatDuration(progress)} / {formatDuration(duration)}
+                  </span>
+
+                  <button
+                    onClick={toggleMute}
+                    className="text-muted-foreground/60 hover:text-foreground transition-colors hidden sm:block"
+                    data-testid="btn-mute"
+                  >
+                    {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  </button>
+
+                  <div className="w-20 hidden md:block">
+                    <Slider
+                      value={[isMuted ? 0 : volume]}
+                      min={0} max={1} step={0.01}
+                      onValueChange={([v]) => setVolume(v)}
+                      data-testid="volume-slider"
+                    />
+                  </div>
+
+                  <button
+                    onClick={() => setMinimized(true)}
+                    className="text-muted-foreground/50 hover:text-foreground transition-colors"
+                    title="Minimize to notification"
+                    data-testid="btn-minimize"
+                  >
+                    <ChevronDown className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
-        ) : (
-          <div className="px-4 pt-2 pb-3">
-            {/* Seek bar */}
-            <div className="mb-2 relative">
-              <div className="relative h-1 rounded-full bg-white/10 cursor-pointer"
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pct = (e.clientX - rect.left) / rect.width;
-                  seek(pct * duration);
-                }}
-              >
-                <div
-                  className="h-full rounded-full bg-primary transition-all"
-                  style={{ width: `${pct}%` }}
-                />
-                <div
-                  className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-primary shadow-md"
-                  style={{ left: `${pct}%`, transform: "translate(-50%, -50%)" }}
-                />
-              </div>
-              <div className="flex justify-between mt-1 text-xs text-muted-foreground">
-                <span>{formatDuration(progress)}</span>
-                <span>{formatDuration(duration)}</span>
-              </div>
-            </div>
-
-            {/* Controls row */}
-            <div className="flex items-center gap-2 md:gap-4">
-              {/* Track info */}
-              <div className="flex items-center gap-3 flex-1 min-w-0">
-                <div className="w-10 h-10 rounded-lg overflow-hidden bg-secondary flex-shrink-0">
-                  {coverUrl
-                    ? <img src={coverUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
-                    : <div className="w-full h-full flex items-center justify-center"><Music className="w-4 h-4 text-muted-foreground" /></div>}
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold truncate" data-testid="player-track-title">{currentTrack.title}</p>
-                  {currentTrack.subtitle && (
-                    <p className="text-xs text-muted-foreground truncate">{currentTrack.subtitle}</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Main controls */}
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={toggleShuffle}
-                  className={`transition-colors ${isShuffle ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
-                  title="Shuffle"
-                  data-testid="btn-shuffle"
-                >
-                  <Shuffle className="w-4 h-4" />
-                </button>
-
-                <button
-                  onClick={playPrev}
-                  className="text-foreground hover:text-primary transition-colors"
-                  data-testid="btn-prev"
-                >
-                  <SkipBack className="w-5 h-5" />
-                </button>
-
-                <button
-                  onClick={togglePlayPause}
-                  className="w-10 h-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center hover:scale-110 transition-transform shadow-lg"
-                  data-testid="btn-play-pause"
-                >
-                  {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
-                </button>
-
-                <button
-                  onClick={playNext}
-                  className="text-foreground hover:text-primary transition-colors"
-                  data-testid="btn-next"
-                >
-                  <SkipForward className="w-5 h-5" />
-                </button>
-
-                <button
-                  onClick={cycleRepeat}
-                  className={`transition-colors ${repeatMode !== "none" ? "text-primary" : "text-muted-foreground hover:text-foreground"}`}
-                  title={`Repeat: ${repeatMode}`}
-                  data-testid="btn-repeat"
-                >
-                  <RepeatIcon mode={repeatMode} />
-                </button>
-              </div>
-
-              {/* Right controls */}
-              <div className="flex items-center gap-2 flex-1 justify-end">
-                <button
-                  onClick={toggleMute}
-                  className="text-muted-foreground hover:text-foreground transition-colors"
-                  data-testid="btn-mute"
-                >
-                  {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                </button>
-                <div className="w-20 hidden sm:block">
-                  <Slider
-                    value={[isMuted ? 0 : volume]}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    onValueChange={([v]) => setVolume(v)}
-                    data-testid="volume-slider"
-                  />
-                </div>
-                <button
-                  onClick={() => pipActive.current ? stopPip() : startPip()}
-                  className="text-muted-foreground hover:text-foreground transition-colors ml-1"
-                  title="Float mini-player (Picture-in-Picture)"
-                  data-testid="btn-pip"
-                >
-                  <PictureInPicture className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => setMinimized(true)}
-                  className="text-muted-foreground hover:text-foreground transition-colors"
-                  data-testid="btn-minimize"
-                >
-                  <Minimize2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </motion.div>
+        </motion.div>
+      )}
     </AnimatePresence>
   );
 }
