@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useRef, useEffect, useCallback, ReactNode } from "react";
 import { Track } from "@workspace/api-client-react";
+import { getCoverUrl } from "./utils";
 
 interface AudioPlayerState {
   currentTrack: Track | null;
@@ -42,12 +43,77 @@ function loadPersistedState(): Partial<AudioPlayerState> {
 
 function saveState(state: Partial<AudioPlayerState>) {
   try {
-    const { progress, duration, isPlaying, ...rest } = state as AudioPlayerState;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      ...rest,
-      progress: progress ?? 0,
-    }));
+    const { duration, isPlaying, ...rest } = state as AudioPlayerState;
+    void duration; void isPlaying;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(rest));
   } catch { /* ignore */ }
+}
+
+/* ─── Media Session API ─────────────────────────────────────────────── */
+function updateMediaSession(
+  track: Track | null,
+  isPlaying: boolean,
+  progress: number,
+  duration: number,
+  handlers: {
+    play: () => void;
+    pause: () => void;
+    prev: () => void;
+    next: () => void;
+    seek: (time: number) => void;
+  },
+) {
+  if (!("mediaSession" in navigator)) return;
+  const ms = navigator.mediaSession;
+
+  if (!track) {
+    ms.metadata = null;
+    ms.playbackState = "none";
+    return;
+  }
+
+  /* Metadata — title, artist, artwork */
+  const coverUrl = getCoverUrl(track.coverArtPath);
+  ms.metadata = new MediaMetadata({
+    title: track.title,
+    artist: track.subtitle ?? "",
+    album: (track.genres ?? []).join(", "),
+    artwork: coverUrl
+      ? [
+          { src: coverUrl, sizes: "512x512", type: "image/jpeg" },
+          { src: coverUrl, sizes: "256x256", type: "image/jpeg" },
+        ]
+      : [],
+  });
+
+  /* Playback state */
+  ms.playbackState = isPlaying ? "playing" : "paused";
+
+  /* Action handlers */
+  ms.setActionHandler("play", handlers.play);
+  ms.setActionHandler("pause", handlers.pause);
+  ms.setActionHandler("previoustrack", handlers.prev);
+  ms.setActionHandler("nexttrack", handlers.next);
+  ms.setActionHandler("seekto", (details) => {
+    if (details.seekTime != null) handlers.seek(details.seekTime);
+  });
+  ms.setActionHandler("seekbackward", (details) => {
+    handlers.seek(Math.max(0, progress - (details.seekOffset ?? 10)));
+  });
+  ms.setActionHandler("seekforward", (details) => {
+    handlers.seek(Math.min(duration, progress + (details.seekOffset ?? 10)));
+  });
+
+  /* Position state */
+  if (duration > 0 && isFinite(duration)) {
+    try {
+      ms.setPositionState({
+        duration,
+        playbackRate: 1,
+        position: Math.min(progress, duration),
+      });
+    } catch { /* some browsers throw if duration/position invalid */ }
+  }
 }
 
 export const useAudio = () => {
@@ -72,8 +138,54 @@ export const AudioProvider = ({ children }: { children: ReactNode }) => {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const resumeProgressRef = useRef<number>(persisted.progress ?? 0);
+  /* Refs to latest values for use inside Media Session callbacks */
+  const progressRef = useRef(progress);
+  const durationRef = useRef(duration);
+  const repeatModeRef = useRef(repeatMode);
+  const queueRef = useRef(queue);
+  const shuffleQueueRef = useRef(shuffleQueue);
+  const isShuffleRef = useRef(isShuffle);
+  const currentTrackRef = useRef(currentTrack);
 
-  /* initialize audio element once */
+  useEffect(() => { progressRef.current = progress; }, [progress]);
+  useEffect(() => { durationRef.current = duration; }, [duration]);
+  useEffect(() => { repeatModeRef.current = repeatMode; }, [repeatMode]);
+  useEffect(() => { queueRef.current = queue; }, [queue]);
+  useEffect(() => { shuffleQueueRef.current = shuffleQueue; }, [shuffleQueue]);
+  useEffect(() => { isShuffleRef.current = isShuffle; }, [isShuffle]);
+  useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
+
+  /* ── seek (needs stable ref for media session) ── */
+  const seek = useCallback((time: number) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.currentTime = time;
+    setProgress(time);
+  }, []);
+
+  /* ── playNext / playPrev (stable refs) ── */
+  const playTrackRef = useRef<(track: Track, newQueue?: Track[]) => void>(() => {});
+
+  const playNext = useCallback(() => {
+    const source = isShuffleRef.current && shuffleQueueRef.current.length > 0
+      ? shuffleQueueRef.current : queueRef.current;
+    const idx = source.findIndex(t => t.id === currentTrackRef.current?.id);
+    const next = source[idx + 1] ?? (repeatModeRef.current === "all" ? source[0] : null);
+    if (next) playTrackRef.current(next);
+  }, []);
+
+  const playPrev = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.currentTime > 3) { seek(0); return; }
+    const source = isShuffleRef.current && shuffleQueueRef.current.length > 0
+      ? shuffleQueueRef.current : queueRef.current;
+    const idx = source.findIndex(t => t.id === currentTrackRef.current?.id);
+    const prev = source[idx - 1] ?? (repeatModeRef.current === "all" ? source[source.length - 1] : null);
+    if (prev) playTrackRef.current(prev);
+  }, [seek]);
+
+  /* ── initialize audio element once ── */
   useEffect(() => {
     const audio = new Audio();
     audioRef.current = audio;
@@ -82,11 +194,24 @@ export const AudioProvider = ({ children }: { children: ReactNode }) => {
 
     const onTimeUpdate = () => setProgress(audio.currentTime);
     const onDurationChange = () => setDuration(isFinite(audio.duration) ? audio.duration : 0);
-    const onEnded = () => handleEnded();
     const onCanPlay = () => {
       if (resumeProgressRef.current > 0 && isFinite(resumeProgressRef.current)) {
         audio.currentTime = resumeProgressRef.current;
         resumeProgressRef.current = 0;
+      }
+    };
+    const onEnded = () => {
+      setIsPlaying(false);
+      const rm = repeatModeRef.current;
+      if (rm === "one") {
+        audio.currentTime = 0;
+        audio.play().then(() => setIsPlaying(true)).catch(() => {});
+      } else {
+        const source = isShuffleRef.current && shuffleQueueRef.current.length > 0
+          ? shuffleQueueRef.current : queueRef.current;
+        const idx = source.findIndex(t => t.id === currentTrackRef.current?.id);
+        const next = source[idx + 1] ?? (rm === "all" ? source[0] : null);
+        if (next) playTrackRef.current(next);
       }
     };
 
@@ -105,78 +230,50 @@ export const AudioProvider = ({ children }: { children: ReactNode }) => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /* restore track on mount */
+  /* restore track src on mount (no autoplay) */
   useEffect(() => {
     if (currentTrack?.audioPath && audioRef.current) {
       audioRef.current.src = `/api/storage${currentTrack.audioPath}`;
       audioRef.current.load();
-      // don't auto-play on restore
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /* persist state on change */
+  /* persist on change */
   useEffect(() => {
     saveState({ currentTrack, queue, volume, isMuted, isShuffle, repeatMode, progress });
   }, [currentTrack, queue, volume, isMuted, isShuffle, repeatMode, progress]);
 
-  const handleEnded = useCallback(() => {
+  /* ── Media Session updates ── */
+  const togglePlayPause = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio) return;
-
-    setIsPlaying(false);
-
-    const currentRepeat = (document.getElementById("ost-repeat-state") as HTMLInputElement)?.value as "none" | "one" | "all" ?? "none";
-
-    if (currentRepeat === "one") {
-      audio.currentTime = 0;
-      audio.play().catch(() => {});
-      setIsPlaying(true);
+    if (!audio || !currentTrackRef.current) return;
+    if (audio.paused) {
+      audio.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
-      /* advance queue */
-      setQueueState(prev => {
-        const idx = prev.findIndex(t => t.id === currentTrack?.id);
-        if (idx === -1 || prev.length === 0) return prev;
-        const nextIdx = idx + 1;
-        if (nextIdx < prev.length) {
-          const next = prev[nextIdx];
-          setCurrentTrack(next);
-          if (audio) {
-            audio.src = next.audioPath ? `/api/storage${next.audioPath}` : "";
-            audio.play().then(() => setIsPlaying(true)).catch(() => {});
-          }
-        } else if (currentRepeat === "all" && prev.length > 0) {
-          const first = prev[0];
-          setCurrentTrack(first);
-          if (audio) {
-            audio.src = first.audioPath ? `/api/storage${first.audioPath}` : "";
-            audio.play().then(() => setIsPlaying(true)).catch(() => {});
-          }
-        }
-        return prev;
-      });
-    }
-  }, [currentTrack]);
-
-  /* update handle on state changes */
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    const handler = () => {
+      audio.pause();
       setIsPlaying(false);
-      handleEnded();
-    };
-    audio.addEventListener("ended", handler);
-    return () => audio.removeEventListener("ended", handler);
-  }, [handleEnded]);
+    }
+  }, []);
 
+  useEffect(() => {
+    updateMediaSession(currentTrack, isPlaying, progress, duration, {
+      play: () => { audioRef.current?.play().then(() => setIsPlaying(true)).catch(() => {}); },
+      pause: () => { audioRef.current?.pause(); setIsPlaying(false); },
+      prev: playPrev,
+      next: playNext,
+      seek,
+    });
+  }, [currentTrack, isPlaying, progress, duration, playPrev, playNext, seek]);
+
+  /* ── playTrack ── */
   const playTrack = useCallback((track: Track, newQueue?: Track[]) => {
     const audio = audioRef.current;
     if (!audio) return;
     setCurrentTrack(track);
     if (newQueue) {
       setQueueState(newQueue);
-      if (isShuffle) {
+      if (isShuffleRef.current) {
         const shuffled = [...newQueue].filter(t => t.id !== track.id).sort(() => Math.random() - 0.5);
         setShuffleQueue([track, ...shuffled]);
       }
@@ -184,35 +281,17 @@ export const AudioProvider = ({ children }: { children: ReactNode }) => {
     const src = track.audioPath ? `/api/storage${track.audioPath}` : "";
     audio.src = src;
     audio.play().then(() => setIsPlaying(true)).catch(() => {});
-  }, [isShuffle]);
-
-  const togglePlayPause = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio || !currentTrack) return;
-    if (isPlaying) {
-      audio.pause();
-      setIsPlaying(false);
-    } else {
-      audio.play().then(() => setIsPlaying(true)).catch(() => {});
-    }
-  }, [currentTrack, isPlaying]);
-
-  const seek = useCallback((time: number) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.currentTime = time;
-    setProgress(time);
   }, []);
+
+  /* Keep playTrackRef in sync */
+  useEffect(() => { playTrackRef.current = playTrack; }, [playTrack]);
 
   const setVolume = useCallback((vol: number) => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.volume = vol;
     setVolumeState(vol);
-    if (vol > 0 && isMuted) {
-      audio.muted = false;
-      setIsMuted(false);
-    }
+    if (vol > 0 && isMuted) { audio.muted = false; setIsMuted(false); }
   }, [isMuted]);
 
   const toggleMute = useCallback(() => {
@@ -222,40 +301,12 @@ export const AudioProvider = ({ children }: { children: ReactNode }) => {
     setIsMuted(!isMuted);
   }, [isMuted]);
 
-  const toggleShuffle = useCallback(() => {
-    setIsShuffle(s => !s);
-  }, []);
-
+  const toggleShuffle = useCallback(() => setIsShuffle(s => !s), []);
   const cycleRepeat = useCallback(() => {
     setRepeatMode(m => m === "none" ? "all" : m === "all" ? "one" : "none");
   }, []);
 
-  const playNext = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio || queue.length === 0) return;
-    const source = isShuffle && shuffleQueue.length > 0 ? shuffleQueue : queue;
-    const idx = source.findIndex(t => t.id === currentTrack?.id);
-    const next = source[idx + 1] ?? (repeatMode === "all" ? source[0] : null);
-    if (next) playTrack(next);
-  }, [queue, shuffleQueue, isShuffle, currentTrack, repeatMode, playTrack]);
-
-  const playPrev = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    /* if more than 3 seconds in, restart current */
-    if (audio.currentTime > 3) {
-      seek(0);
-      return;
-    }
-    const source = isShuffle && shuffleQueue.length > 0 ? shuffleQueue : queue;
-    const idx = source.findIndex(t => t.id === currentTrack?.id);
-    const prev = source[idx - 1] ?? (repeatMode === "all" ? source[source.length - 1] : null);
-    if (prev) playTrack(prev);
-  }, [queue, shuffleQueue, isShuffle, currentTrack, repeatMode, playTrack, seek]);
-
-  const setQueue = useCallback((tracks: Track[]) => {
-    setQueueState(tracks);
-  }, []);
+  const setQueue = useCallback((tracks: Track[]) => setQueueState(tracks), []);
 
   return (
     <AudioCtx.Provider value={{
@@ -264,8 +315,6 @@ export const AudioProvider = ({ children }: { children: ReactNode }) => {
       playTrack, togglePlayPause, seek, setVolume, toggleMute,
       toggleShuffle, cycleRepeat, playNext, playPrev, setQueue,
     }}>
-      {/* hidden element for repeat state, accessed by handleEnded */}
-      <input type="hidden" id="ost-repeat-state" value={repeatMode} />
       {children}
     </AudioCtx.Provider>
   );

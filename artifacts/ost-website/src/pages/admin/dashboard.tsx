@@ -70,30 +70,60 @@ function formToPayload(f: TrackFormData) {
 }
 
 /* ─── File Upload Helper ──────────────────────────────────────────── */
+function uploadWithProgress(
+  url: string,
+  file: File,
+  onProgress: (pct: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("Content-Type", file.type);
+    xhr.upload.addEventListener("progress", (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    });
+    xhr.addEventListener("load", () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new Error(`Upload failed: ${xhr.status}`));
+    });
+    xhr.addEventListener("error", () => reject(new Error("Network error during upload")));
+    xhr.send(file);
+  });
+}
+
+interface UploadState {
+  name: string | null;
+  progress: number; // 0-100
+}
+
 function useFileUpload() {
   const requestUrl = useRequestUploadUrl();
-  const [uploading, setUploading] = useState<string | null>(null);
+  const [coverUpload, setCoverUpload] = useState<UploadState>({ name: null, progress: 0 });
+  const [audioUpload, setAudioUpload] = useState<UploadState>({ name: null, progress: 0 });
 
-  async function upload(file: File, onPath: (path: string) => void) {
-    setUploading(file.name);
+  async function upload(
+    file: File,
+    kind: "cover" | "audio",
+    onPath: (path: string) => void,
+  ) {
+    const setUpload = kind === "cover" ? setCoverUpload : setAudioUpload;
+    setUpload({ name: file.name, progress: 0 });
     try {
       const result = await requestUrl.mutateAsync({
         data: { contentType: file.type, name: file.name, size: file.size },
       });
-      await fetch(result.uploadURL, {
-        method: "PUT",
-        body: file,
-        headers: { "Content-Type": file.type },
-      });
+      await uploadWithProgress(result.uploadURL, file, (pct) =>
+        setUpload({ name: file.name, progress: pct }),
+      );
       onPath(result.objectPath);
     } catch (err) {
       console.error("Upload failed", err);
     } finally {
-      setUploading(null);
+      setUpload({ name: null, progress: 0 });
     }
   }
 
-  return { upload, uploading };
+  return { upload, coverUpload, audioUpload };
 }
 
 /* ─── Track Form Dialog ───────────────────────────────────────────── */
@@ -106,7 +136,7 @@ interface TrackFormProps {
 
 function TrackForm({ initial, onSave, onCancel, isSaving }: TrackFormProps) {
   const [form, setForm] = useState<TrackFormData>(initial);
-  const { upload, uploading } = useFileUpload();
+  const { upload, coverUpload, audioUpload } = useFileUpload();
   const coverInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
 
@@ -116,21 +146,20 @@ function TrackForm({ initial, onSave, onCancel, isSaving }: TrackFormProps) {
   async function handleCoverChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    await upload(file, path => set("coverArtPath", path));
+    await upload(file, "cover", path => set("coverArtPath", path));
   }
 
   async function handleAudioChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    /* auto-read duration from file */
     const audioEl = new Audio(URL.createObjectURL(file));
     audioEl.addEventListener("loadedmetadata", () => {
-      if (isFinite(audioEl.duration)) {
-        set("duration", String(Math.round(audioEl.duration)));
-      }
+      if (isFinite(audioEl.duration)) set("duration", String(Math.round(audioEl.duration)));
     });
-    await upload(file, path => set("audioPath", path));
+    await upload(file, "audio", path => set("audioPath", path));
   }
+
+  const isUploading = !!coverUpload.name || !!audioUpload.name;
 
   return (
     <div className="glass-card rounded-xl p-6 space-y-4" data-testid="track-form">
@@ -187,17 +216,26 @@ function TrackForm({ initial, onSave, onCancel, isSaving }: TrackFormProps) {
           <label className="text-xs font-medium text-muted-foreground">Cover Art</label>
           <div
             className="border border-dashed border-white/15 rounded-lg p-4 text-center cursor-pointer hover:border-primary/40 transition-colors"
-            onClick={() => coverInputRef.current?.click()}
+            onClick={() => !coverUpload.name && coverInputRef.current?.click()}
             data-testid="upload-cover"
           >
-            {uploading === "cover" || (uploading && form.coverArtPath === "") ? (
-              <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="w-4 h-4 animate-spin" /> Uploading...
+            {coverUpload.name ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span className="truncate max-w-[120px]">{coverUpload.name}</span>
+                  <span className="font-medium text-primary">{coverUpload.progress}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-150"
+                    style={{ width: `${coverUpload.progress}%` }}
+                  />
+                </div>
               </div>
             ) : form.coverArtPath ? (
               <div className="flex items-center gap-2 text-sm">
                 <img src={getCoverUrl(form.coverArtPath) ?? ""} alt="cover" className="w-10 h-10 rounded object-cover" />
-                <span className="text-muted-foreground truncate">Cover uploaded</span>
+                <span className="text-muted-foreground truncate">Cover uploaded ✓</span>
                 <button className="ml-auto text-destructive" onClick={e => { e.stopPropagation(); set("coverArtPath", ""); }}>
                   <X className="w-3 h-3" />
                 </button>
@@ -217,17 +255,26 @@ function TrackForm({ initial, onSave, onCancel, isSaving }: TrackFormProps) {
           <label className="text-xs font-medium text-muted-foreground">Audio File</label>
           <div
             className="border border-dashed border-white/15 rounded-lg p-4 text-center cursor-pointer hover:border-primary/40 transition-colors"
-            onClick={() => audioInputRef.current?.click()}
+            onClick={() => !audioUpload.name && audioInputRef.current?.click()}
             data-testid="upload-audio"
           >
-            {uploading && !form.audioPath ? (
-              <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="w-4 h-4 animate-spin" /> Uploading...
+            {audioUpload.name ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span className="truncate max-w-[120px]">{audioUpload.name}</span>
+                  <span className="font-medium text-primary">{audioUpload.progress}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-150"
+                    style={{ width: `${audioUpload.progress}%` }}
+                  />
+                </div>
               </div>
             ) : form.audioPath ? (
               <div className="flex items-center gap-2 text-sm">
                 <Music className="w-5 h-5 text-primary flex-shrink-0" />
-                <span className="text-muted-foreground truncate">Audio uploaded</span>
+                <span className="text-muted-foreground truncate">Audio uploaded ✓</span>
                 <button className="ml-auto text-destructive" onClick={e => { e.stopPropagation(); set("audioPath", ""); }}>
                   <X className="w-3 h-3" />
                 </button>
@@ -247,7 +294,7 @@ function TrackForm({ initial, onSave, onCancel, isSaving }: TrackFormProps) {
         <Button variant="ghost" onClick={onCancel} data-testid="form-cancel">Cancel</Button>
         <Button
           onClick={() => onSave(form)}
-          disabled={isSaving || !form.title.trim() || !!uploading}
+          disabled={isSaving || !form.title.trim() || isUploading}
           data-testid="form-save"
         >
           {isSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Saving...</> : <><Save className="w-4 h-4 mr-2" /> Save</>}
